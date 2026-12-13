@@ -1,0 +1,18 @@
+{
+  "rate": 10,
+  "timeUnit": "1s",
+  "duration": "5m",
+  "preAllocatedVUs": 5,
+  "maxVUs": 50,
+  "queueRatio": 0.5,
+  "request": {
+    "count": 1,
+    "payloadSizeBytes": 1024,
+    "mode": "single"
+  },
+  "consumerSettings": {
+    "description": "Documentation only; k6 does not read this object. Before the run, set consumerFailureRate in infra/main.bicepparam and run deploy/deploy-infra.ps1. Both consumer APIs read it as the ConsumerWorkload__FailureRate app setting. A failed message is redelivered until MaxDeliveryCount and then dead-lettered. Set consumerFailureRate back to '0' and redeploy after the run.",
+    "consumerFailureRate": "0.1",
+    "appSetting": "ConsumerWorkload__FailureRate"
+  }
+}

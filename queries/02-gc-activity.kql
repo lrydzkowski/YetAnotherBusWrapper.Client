@@ -1,0 +1,48 @@
+// GC activity per instance: collections by generation, allocation rate, time paused in GC and heap sizes.
+// Look for: a high AllocationMbPerSecond for the message rate (allocation pressure), Gen2Collections rising with
+// load or appearing without a matching rise in allocations, PausePercent above a few percent, and Gen2Mb or LohMb
+// that keep growing between collections. A growing FragmentationMb with a flat heap points to pinning or large
+// objects that are not compacted.
+let startTime = ago(2h);
+let endTime = now();
+let timeBin = 1m;
+let binSeconds = timeBin / 1s;
+let bytesPerMb = 1048576.0;
+let gcCounters = AppMetrics
+    | where TimeGenerated between (startTime .. endTime)
+    | where Name in ("dotnet.gc.collections", "dotnet.gc.heap.total_allocated", "dotnet.gc.pause.time")
+    | extend Generation = tostring(Properties["gc.heap.generation"])
+    | summarize
+        Gen0Collections = sumif(Sum, Name == "dotnet.gc.collections" and Generation == "gen0"),
+        Gen1Collections = sumif(Sum, Name == "dotnet.gc.collections" and Generation == "gen1"),
+        Gen2Collections = sumif(Sum, Name == "dotnet.gc.collections" and Generation == "gen2"),
+        AllocatedBytes = sumif(Sum, Name == "dotnet.gc.heap.total_allocated"),
+        PauseSeconds = sumif(Sum, Name == "dotnet.gc.pause.time")
+        by AppRoleName, AppRoleInstance, TimeGenerated = bin(TimeGenerated, timeBin);
+let heapSizes = AppMetrics
+    | where TimeGenerated between (startTime .. endTime)
+    | where Name in ("dotnet.gc.last_collection.heap.size", "dotnet.gc.last_collection.heap.fragmentation.size")
+    | extend Generation = tostring(Properties["gc.heap.generation"])
+    | summarize Value = avg(Sum) by AppRoleName, AppRoleInstance, Name, Generation, TimeGenerated = bin(TimeGenerated, timeBin)
+    | summarize
+        HeapMb = sumif(Value, Name == "dotnet.gc.last_collection.heap.size") / bytesPerMb,
+        Gen2Mb = sumif(Value, Name == "dotnet.gc.last_collection.heap.size" and Generation == "gen2") / bytesPerMb,
+        LohMb = sumif(Value, Name == "dotnet.gc.last_collection.heap.size" and Generation == "loh") / bytesPerMb,
+        FragmentationMb = sumif(Value, Name == "dotnet.gc.last_collection.heap.fragmentation.size") / bytesPerMb
+        by AppRoleName, AppRoleInstance, TimeGenerated;
+gcCounters
+| join kind=fullouter heapSizes on AppRoleName, AppRoleInstance, TimeGenerated
+| project
+    TimeGenerated = coalesce(TimeGenerated, TimeGenerated1),
+    AppRoleName = coalesce(AppRoleName, AppRoleName1),
+    AppRoleInstance = coalesce(AppRoleInstance, AppRoleInstance1),
+    Gen0Collections,
+    Gen1Collections,
+    Gen2Collections,
+    AllocationMbPerSecond = round(AllocatedBytes / bytesPerMb / binSeconds, 2),
+    PausePercent = round(100 * PauseSeconds / binSeconds, 2),
+    HeapMb = round(HeapMb, 1),
+    Gen2Mb = round(Gen2Mb, 1),
+    LohMb = round(LohMb, 1),
+    FragmentationMb = round(FragmentationMb, 1)
+| order by AppRoleName asc, AppRoleInstance asc, TimeGenerated asc

@@ -1,0 +1,79 @@
+// Soak test summary comparing the first and last 15 minutes of each key metric per instance.
+// Set startTime and endTime to the start and end of the soak run. Look for: memory, thread, timer and backlog
+// metrics that end clearly higher than they started at the same request rate (ChangePercent well above zero),
+// latency that rises while the received rate stays flat, and Gen 2 collections or CPU that increase over the run.
+// The first window includes warm-up (JIT, connection setup), so small rises in CPU or latency there are expected.
+let startTime = ago(2h);
+let endTime = now();
+let windowLength = 15m;
+let windowSeconds = windowLength / 1s;
+let firstWindowEnd = startTime + windowLength;
+let lastWindowStart = endTime - windowLength;
+let bytesPerMb = 1048576.0;
+let toDisplayUnit = (value: real, unit: string) {
+    case(unit == "bytes", value / bytesPerMb, unit == "per-minute", value * 60, value)
+};
+let gaugeMetrics = datatable(Name: string, Metric: string, Unit: string)
+[
+    "dotnet.gc.last_collection.heap.size", "Managed heap after GC (MB)", "bytes",
+    "dotnet.gc.last_collection.memory.committed_size", "GC committed memory (MB)", "bytes",
+    "process.memory.usage", "Process working set (MB)", "bytes",
+    "dotnet.thread_pool.thread.count", "Thread pool threads", "count",
+    "dotnet.thread_pool.queue.length", "Thread pool queue length", "count",
+    "dotnet.timer.count", "Timers", "count",
+    "process.thread.count", "Process threads", "count"
+];
+let rateMetrics = datatable(Name: string, Metric: string, Unit: string)
+[
+    "process.cpu.time", "Process CPU (cores used)", "per-second",
+    "dotnet.gc.heap.total_allocated", "Allocation rate (MB/s)", "bytes",
+    "dotnet.gc.collections", "Gen 2 collections per minute", "per-minute",
+    "dotnet.monitor.lock_contentions", "Lock contentions per second", "per-second",
+    "yabw.client.consumer.messages.received", "Messages received per second", "per-second",
+    "yabw.client.consumer.messages.failed", "Messages failed per second", "per-second"
+];
+let windowedMetrics = AppMetrics
+    | where TimeGenerated between (startTime .. endTime)
+    | extend Window = case(TimeGenerated < firstWindowEnd, "First", TimeGenerated >= lastWindowStart, "Last", "")
+    | where isnotempty(Window);
+let gauges = windowedMetrics
+    | where Name in (gaugeMetrics)
+    | summarize Value = avg(Sum)
+        by AppRoleName, AppRoleInstance, Name, Generation = tostring(Properties["gc.heap.generation"]), Window
+    | summarize Value = sum(Value) by AppRoleName, AppRoleInstance, Name, Window
+    | lookup kind=inner gaugeMetrics on Name
+    | project AppRoleName, AppRoleInstance, Metric, Window, Value = toDisplayUnit(Value, Unit);
+let rates = windowedMetrics
+    | where Name in (rateMetrics)
+    | where Name != "dotnet.gc.collections" or tostring(Properties["gc.heap.generation"]) == "gen2"
+    | summarize Value = sum(Sum) / windowSeconds by AppRoleName, AppRoleInstance, Name, Window
+    | lookup kind=inner rateMetrics on Name
+    | project AppRoleName, AppRoleInstance, Metric, Window, Value = toDisplayUnit(Value, Unit);
+let latencies = windowedMetrics
+    | where Name == "yabw.client.consumer.end_to_end_latency"
+        or (Name == "http.server.request.duration" and tostring(Properties["http.route"]) startswith "/messages/")
+    | summarize ValueSum = sum(Sum), ValueCount = sum(ItemCount) by AppRoleName, AppRoleInstance, Name, Window
+    | extend Pairs = iff(
+        Name == "http.server.request.duration",
+        pack_array(
+            pack_array("Sender API average request duration (ms)", 1000 * ValueSum / ValueCount),
+            pack_array("Sender API requests per second", ValueCount / windowSeconds)),
+        pack_array(pack_array("Average end-to-end latency (ms)", ValueSum / ValueCount)))
+    | mv-expand Pair = Pairs
+    | project AppRoleName, AppRoleInstance, Metric = tostring(Pair[0]), Window, Value = todouble(Pair[1]);
+let backlog = AzureMetrics
+    | where TimeGenerated between (startTime .. endTime)
+    | where ResourceProvider == "MICROSOFT.SERVICEBUS" and MetricName in ("ActiveMessages", "DeadletteredMessages")
+    | extend Window = case(TimeGenerated < firstWindowEnd, "First", TimeGenerated >= lastWindowStart, "Last", "")
+    | where isnotempty(Window)
+    | summarize Value = avg(Average) by AppRoleInstance = Resource, MetricName, Window
+    | project AppRoleName = "service-bus", AppRoleInstance, Metric = strcat(MetricName, " (average)"), Window, Value;
+union gauges, rates, latencies, backlog
+| summarize
+    First15Minutes = round(take_anyif(Value, Window == "First"), 2),
+    Last15Minutes = round(take_anyif(Value, Window == "Last"), 2)
+    by AppRoleName, AppRoleInstance, Metric
+| extend
+    Change = round(Last15Minutes - First15Minutes, 2),
+    ChangePercent = iff(First15Minutes == 0, real(null), round(100 * (Last15Minutes - First15Minutes) / First15Minutes, 1))
+| order by AppRoleName asc, AppRoleInstance asc, Metric asc

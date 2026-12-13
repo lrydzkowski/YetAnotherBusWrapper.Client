@@ -1,0 +1,21 @@
+<Solution>
+  <Folder Name="/SolutionFolder/">
+    <File Path=".editorconfig" />
+    <File Path="CLAUDE.md" />
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Packages.props" />
+    <File Path="global.json" />
+    <File Path="GLOSSARY.md" />
+    <File Path="README.md" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/YetAnotherBusWrapper.Client.Contracts/YetAnotherBusWrapper.Client.Contracts.csproj" />
+    <Project Path="src/YetAnotherBusWrapper.Client.Hosting/YetAnotherBusWrapper.Client.Hosting.csproj" />
+    <Project Path="src/YetAnotherBusWrapper.Client.QueueConsumerApi/YetAnotherBusWrapper.Client.QueueConsumerApi.csproj" />
+    <Project Path="src/YetAnotherBusWrapper.Client.SenderApi/YetAnotherBusWrapper.Client.SenderApi.csproj" />
+    <Project Path="src/YetAnotherBusWrapper.Client.TopicConsumerApi/YetAnotherBusWrapper.Client.TopicConsumerApi.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/YetAnotherBusWrapper.Client.Tests.Integration/YetAnotherBusWrapper.Client.Tests.Integration.csproj" />
+  </Folder>
+</Solution>

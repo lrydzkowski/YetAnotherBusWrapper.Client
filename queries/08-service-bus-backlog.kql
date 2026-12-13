@@ -1,0 +1,34 @@
+// Queue and subscription backlog, dead-lettered messages and broker errors from Service Bus platform metrics.
+// Look for: ActiveMessages growing over the run (consumers fall behind), DeadletteredMessages above zero (messages
+// that exhausted their delivery attempts, expected only in the failure path scenario), ThrottledRequests above zero
+// (the namespace tier is the limit, not the library), and ServerErrors or UserErrors appearing under load.
+// Diagnostic settings export namespace totals without the EntityName dimension. The harness has one queue and one
+// subscription, so the values are their sum; split by EntityName in Metrics explorer to see each entity.
+let startTime = ago(2h);
+let endTime = now();
+let timeBin = 1m;
+AzureMetrics
+| where TimeGenerated between (startTime .. endTime)
+| where ResourceProvider == "MICROSOFT.SERVICEBUS"
+| where MetricName in (
+    "ActiveMessages",
+    "DeadletteredMessages",
+    "ScheduledMessages",
+    "Messages",
+    "IncomingMessages",
+    "OutgoingMessages",
+    "ThrottledRequests",
+    "ServerErrors",
+    "UserErrors")
+| summarize
+    ActiveMessages = maxif(Maximum, MetricName == "ActiveMessages"),
+    DeadletteredMessages = maxif(Maximum, MetricName == "DeadletteredMessages"),
+    ScheduledMessages = maxif(Maximum, MetricName == "ScheduledMessages"),
+    TotalMessages = maxif(Maximum, MetricName == "Messages"),
+    IncomingMessages = sumif(Total, MetricName == "IncomingMessages"),
+    OutgoingMessages = sumif(Total, MetricName == "OutgoingMessages"),
+    ThrottledRequests = sumif(Total, MetricName == "ThrottledRequests"),
+    ServerErrors = sumif(Total, MetricName == "ServerErrors"),
+    UserErrors = sumif(Total, MetricName == "UserErrors")
+    by Namespace = Resource, TimeGenerated = bin(TimeGenerated, timeBin)
+| order by Namespace asc, TimeGenerated asc

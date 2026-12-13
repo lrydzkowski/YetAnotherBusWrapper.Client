@@ -1,0 +1,35 @@
+// Memory trend per instance with a fitted linear slope.
+// Look for: a positive SlopeMbPerHour on "Managed heap after GC" that persists over a long soak run with RSquared
+// close to 1, which suggests a managed leak. Working set or committed memory rising while the managed heap stays flat
+// points to native memory or fragmentation. Call POST /diagnostics/gc near the end of the run to tell a real leak
+// from memory that has not been collected yet.
+let startTime = ago(2h);
+let endTime = now();
+let timeBin = 5m;
+let bytesPerMb = 1048576.0;
+let memoryMetrics = datatable(Name: string, Metric: string)
+[
+    "dotnet.gc.last_collection.heap.size", "Managed heap after GC",
+    "dotnet.gc.last_collection.memory.committed_size", "GC committed memory",
+    "process.memory.usage", "Process working set"
+];
+AppMetrics
+| where TimeGenerated between (startTime .. endTime)
+| where Name in (memoryMetrics)
+| summarize Value = avg(Sum)
+    by AppRoleName, AppRoleInstance, Name, Generation = tostring(Properties["gc.heap.generation"]), TimeGenerated = bin(TimeGenerated, timeBin)
+| summarize Value = sum(Value) by AppRoleName, AppRoleInstance, Name, TimeGenerated
+| lookup kind=inner memoryMetrics on Name
+| make-series ValueMb = avg(Value / bytesPerMb) default = real(null)
+    on TimeGenerated from bin(startTime, timeBin) to endTime step timeBin
+    by AppRoleName, AppRoleInstance, Metric
+| extend ValueMb = series_fill_linear(ValueMb)
+| extend (RSquared, SlopeMbPerBin, Variance, ResidualVariance, Intercept, FittedLine) = series_fit_line(ValueMb)
+| extend
+    SlopeMbPerHour = round(SlopeMbPerBin * (1h / timeBin), 2),
+    StartMb = round(todouble(ValueMb[0]), 1),
+    EndMb = round(todouble(ValueMb[array_length(ValueMb) - 1]), 1),
+    MaxMb = round(todouble(series_stats_dynamic(ValueMb).max), 1),
+    RSquared = round(RSquared, 3)
+| project AppRoleName, AppRoleInstance, Metric, SlopeMbPerHour, RSquared, StartMb, EndMb, MaxMb, TimeGenerated, ValueMb, FittedLine
+| order by AppRoleName asc, AppRoleInstance asc, Metric asc

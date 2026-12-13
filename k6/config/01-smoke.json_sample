@@ -1,0 +1,13 @@
+{
+  "rate": 1,
+  "timeUnit": "1s",
+  "duration": "1m",
+  "preAllocatedVUs": 2,
+  "maxVUs": 10,
+  "queueRatio": 0.5,
+  "request": {
+    "count": 1,
+    "payloadSizeBytes": 1024,
+    "mode": "single"
+  }
+}

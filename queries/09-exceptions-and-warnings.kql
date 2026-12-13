@@ -1,0 +1,32 @@
+// Exceptions and warnings grouped by logger category, with the library's own categories first.
+// Look for: rows with Source "library" (YetAnotherBusWrapper.* categories), especially errors from the consumer
+// processor or provisioning, and "azure-sdk" rows from Azure.Messaging.ServiceBus that show broker or connection
+// problems. "harness" rows come from this repository's applications; injected consumer failures appear there and
+// in the library's consumer category during the failure path scenario.
+let startTime = ago(2h);
+let endTime = now();
+let warningSeverityLevel = 2;
+union
+    (AppTraces
+    | where TimeGenerated between (startTime .. endTime)
+    | where SeverityLevel >= warningSeverityLevel
+    | extend TelemetryType = "Log", ExceptionType = "", Text = Message),
+    (AppExceptions
+    | where TimeGenerated between (startTime .. endTime)
+    | extend TelemetryType = "Exception", Text = OuterMessage)
+| extend Category = tostring(Properties["CategoryName"])
+| extend Source = case(
+    Category startswith "YetAnotherBusWrapper.Client.", "harness",
+    Category startswith "YetAnotherBusWrapper.", "library",
+    Category startswith "Azure.", "azure-sdk",
+    isempty(Category), "unknown",
+    "other")
+| extend SourceOrder = case(Source == "library", 0, Source == "azure-sdk", 1, Source == "harness", 2, 3)
+| summarize
+    Count = sum(ItemCount),
+    FirstSeen = min(TimeGenerated),
+    LastSeen = max(TimeGenerated),
+    SampleMessage = take_any(Text)
+    by SourceOrder, Source, Category, AppRoleName, TelemetryType, SeverityLevel, ExceptionType
+| order by SourceOrder asc, Count desc
+| project-away SourceOrder

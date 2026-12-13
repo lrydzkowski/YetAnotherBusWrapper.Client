@@ -1,0 +1,17 @@
+{
+  "name": "yet-another-bus-wrapper-client-load-tests",
+  "version": "1.0.0",
+  "private": true,
+  "description": "k6 load tests for the Sender API, run natively by k6 without a compile step",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@types/k6": "~2.4.1",
+    "prettier": "^3.10.2",
+    "typescript": "^5.9.3"
+  }
+}

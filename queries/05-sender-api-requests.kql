@@ -1,0 +1,49 @@
+// Sender API request rate, latency percentiles and failures by endpoint and send mode.
+// Look for: P95Ms or P99Ms climbing while RequestsPerSecond stays flat (the sender is saturating), ServerErrors (the
+// library reported a failed send), and differences between the single and batch send modes at the same rate.
+// Counts, averages and maximums come from the unsampled http.server.request.duration metric; percentiles come from
+// sampled request telemetry (SampledRequests shows how many). Rows with an empty SendMode were rejected before the
+// handler ran (400 validation or 401 API key).
+let startTime = ago(1h);
+let endTime = now();
+let timeBin = 1m;
+let binSeconds = timeBin / 1s;
+let requestMetrics = AppMetrics
+    | where TimeGenerated between (startTime .. endTime)
+    | where AppRoleName == "sender-api" and Name == "http.server.request.duration"
+    | extend
+        Endpoint = tostring(Properties["http.route"]),
+        SendMode = tostring(Properties["yabw.send_mode"]),
+        StatusCode = toint(Properties["http.response.status_code"])
+    | where Endpoint startswith "/messages/"
+    | summarize
+        Requests = sum(ItemCount),
+        ClientErrors = sumif(ItemCount, StatusCode between (400 .. 499)),
+        ServerErrors = sumif(ItemCount, StatusCode >= 500),
+        DurationSecondsSum = sum(Sum),
+        MaxDurationSeconds = max(Max)
+        by TimeGenerated = bin(TimeGenerated, timeBin), Endpoint, SendMode;
+let sampledLatency = AppRequests
+    | where TimeGenerated between (startTime .. endTime)
+    | where AppRoleName == "sender-api" and Url has "/messages/"
+    | extend Endpoint = tostring(parse_url(Url).Path), SendMode = tostring(Properties["yabw.send_mode"])
+    | summarize SampledRequests = count(), percentiles(DurationMs, 50, 95, 99)
+        by TimeGenerated = bin(TimeGenerated, timeBin), Endpoint, SendMode;
+requestMetrics
+| join kind=leftouter sampledLatency on TimeGenerated, Endpoint, SendMode
+| project
+    TimeGenerated,
+    Endpoint,
+    SendMode,
+    RequestsPerSecond = round(Requests / binSeconds, 2),
+    Requests,
+    ClientErrors,
+    ServerErrors,
+    ServerErrorPercent = round(100.0 * ServerErrors / Requests, 2),
+    AverageMs = round(1000 * DurationSecondsSum / Requests, 1),
+    P50Ms = round(percentile_DurationMs_50, 1),
+    P95Ms = round(percentile_DurationMs_95, 1),
+    P99Ms = round(percentile_DurationMs_99, 1),
+    MaxMs = round(1000 * MaxDurationSeconds, 1),
+    SampledRequests
+| order by TimeGenerated asc, Endpoint asc, SendMode asc

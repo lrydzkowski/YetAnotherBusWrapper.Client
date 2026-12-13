@@ -1,0 +1,40 @@
+// Thread pool, lock contention and timers per instance.
+// Look for: ThreadPoolQueueLength staying above zero while ThreadPoolThreads keeps climbing (thread pool starvation,
+// often from sync-over-async or blocking calls), LockContentionsPerSecond rising with load, and TimerCount or
+// ProcessThreads growing steadily at a constant load (timer or thread leak, for example undisposed clients).
+let startTime = ago(2h);
+let endTime = now();
+let timeBin = 1m;
+let binSeconds = timeBin / 1s;
+AppMetrics
+| where TimeGenerated between (startTime .. endTime)
+| where Name in (
+    "dotnet.thread_pool.thread.count",
+    "dotnet.thread_pool.queue.length",
+    "dotnet.thread_pool.work_item.count",
+    "dotnet.monitor.lock_contentions",
+    "dotnet.timer.count",
+    "process.thread.count")
+| summarize
+    AverageThreadPoolThreads = avgif(Sum, Name == "dotnet.thread_pool.thread.count"),
+    MaxThreadPoolThreads = maxif(Sum, Name == "dotnet.thread_pool.thread.count"),
+    AverageThreadPoolQueueLength = avgif(Sum, Name == "dotnet.thread_pool.queue.length"),
+    MaxThreadPoolQueueLength = maxif(Sum, Name == "dotnet.thread_pool.queue.length"),
+    WorkItems = sumif(Sum, Name == "dotnet.thread_pool.work_item.count"),
+    LockContentions = sumif(Sum, Name == "dotnet.monitor.lock_contentions"),
+    TimerCount = avgif(Sum, Name == "dotnet.timer.count"),
+    ProcessThreads = avgif(Sum, Name == "process.thread.count")
+    by AppRoleName, AppRoleInstance, TimeGenerated = bin(TimeGenerated, timeBin)
+| project
+    TimeGenerated,
+    AppRoleName,
+    AppRoleInstance,
+    AverageThreadPoolThreads = round(AverageThreadPoolThreads, 1),
+    MaxThreadPoolThreads,
+    AverageThreadPoolQueueLength = round(AverageThreadPoolQueueLength, 1),
+    MaxThreadPoolQueueLength,
+    WorkItemsPerSecond = round(WorkItems / binSeconds, 1),
+    LockContentionsPerSecond = round(LockContentions / binSeconds, 2),
+    TimerCount = round(TimerCount, 0),
+    ProcessThreads = round(ProcessThreads, 0)
+| order by AppRoleName asc, AppRoleInstance asc, TimeGenerated asc

@@ -1,0 +1,64 @@
+// Consumed versus sent message rate, with end-to-end latency from message creation to the start of handling.
+// Look for: ReceivedPerSecond falling below SentPerSecond for more than a few minutes (consumers cannot keep up and
+// the backlog grows, see 08-service-bus-backlog.kql), ReceivedPerSecond above SentPerSecond with FailedPerSecond above
+// zero (redeliveries after failures), and end-to-end latency that keeps rising at a constant rate.
+// SentPerSecond and DeliveredPerSecond are namespace totals from Service Bus platform metrics, so the comparison
+// assumes one queue and a topic with one subscription, as the harness deploys. Received, failed,
+// average and maximum latency come from the unsampled consumer Meter. Percentiles join sampled consumer
+// ServiceBusProcessor.ProcessMessage requests to the Sender API "Message" spans they continue (SampledMessages).
+let startTime = ago(1h);
+let endTime = now();
+let timeBin = 1m;
+let binSeconds = timeBin / 1s;
+let receivedInstrument = "yabw.client.consumer.messages.received";
+let failedInstrument = "yabw.client.consumer.messages.failed";
+let latencyInstrument = "yabw.client.consumer.end_to_end_latency";
+let platformMessages = AzureMetrics
+    | where TimeGenerated between (startTime .. endTime)
+    | where ResourceProvider == "MICROSOFT.SERVICEBUS" and MetricName in ("IncomingMessages", "OutgoingMessages")
+    | summarize
+        SentMessages = sumif(Total, MetricName == "IncomingMessages"),
+        DeliveredMessages = sumif(Total, MetricName == "OutgoingMessages")
+        by TimeGenerated = bin(TimeGenerated, timeBin);
+let consumerMetrics = AppMetrics
+    | where TimeGenerated between (startTime .. endTime)
+    | where Name in (receivedInstrument, failedInstrument, latencyInstrument)
+    | extend Consumer = tostring(Properties["consumer"])
+    | summarize
+        QueueReceived = sumif(Sum, Name == receivedInstrument and Consumer == "queue"),
+        TopicReceived = sumif(Sum, Name == receivedInstrument and Consumer == "topic"),
+        Failed = sumif(Sum, Name == failedInstrument),
+        LatencyMsSum = sumif(Sum, Name == latencyInstrument),
+        LatencyCount = sumif(ItemCount, Name == latencyInstrument),
+        MaxLatencyMs = maxif(Max, Name == latencyInstrument)
+        by TimeGenerated = bin(TimeGenerated, timeBin);
+let messageSpans = AppDependencies
+    | where TimeGenerated between (startTime - 1h .. endTime)
+    | where AppRoleName == "sender-api" and Name == "Message"
+    | project MessageSpanId = Id, CreatedAt = TimeGenerated;
+let sampledLatency = AppRequests
+    | where TimeGenerated between (startTime .. endTime)
+    | where AppRoleName in ("queue-consumer-api", "topic-consumer-api") and Name has "ProcessMessage"
+    | project OperationParentId, StartedAt = TimeGenerated
+    | join kind=inner messageSpans on $left.OperationParentId == $right.MessageSpanId
+    | extend EndToEndMs = (StartedAt - CreatedAt) / 1ms
+    | summarize SampledMessages = count(), percentiles(EndToEndMs, 50, 95, 99) by TimeGenerated = bin(StartedAt, timeBin);
+range TimeGenerated from bin(startTime, timeBin) to endTime step timeBin
+| join kind=leftouter platformMessages on TimeGenerated
+| join kind=leftouter consumerMetrics on TimeGenerated
+| join kind=leftouter sampledLatency on TimeGenerated
+| project
+    TimeGenerated,
+    SentPerSecond = round(SentMessages / binSeconds, 2),
+    DeliveredPerSecond = round(DeliveredMessages / binSeconds, 2),
+    ReceivedPerSecond = round((QueueReceived + TopicReceived) / binSeconds, 2),
+    QueueReceivedPerSecond = round(QueueReceived / binSeconds, 2),
+    TopicReceivedPerSecond = round(TopicReceived / binSeconds, 2),
+    FailedPerSecond = round(Failed / binSeconds, 2),
+    AverageEndToEndMs = round(LatencyMsSum / LatencyCount, 1),
+    P50EndToEndMs = round(percentile_EndToEndMs_50, 1),
+    P95EndToEndMs = round(percentile_EndToEndMs_95, 1),
+    P99EndToEndMs = round(percentile_EndToEndMs_99, 1),
+    MaxEndToEndMs = round(MaxLatencyMs, 1),
+    SampledMessages
+| order by TimeGenerated asc

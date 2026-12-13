@@ -1,0 +1,40 @@
+// Service Bus send dependency duration and failures, from the Azure SDK spans of the Sender API.
+// Look for: send P95Ms that tracks the Sender API request P95Ms (time is spent in the SDK and the broker, not in the
+// application), FailedCalls (throttling, timeouts, missing entities), and single mode producing many short sends
+// where batch mode produces fewer, longer ones. Calls are estimated from sampled traces (ItemCount); the endpoint and
+// send mode come from the parent request.
+let startTime = ago(1h);
+let endTime = now();
+let timeBin = 1m;
+let senderRequests = AppRequests
+    | where TimeGenerated between (startTime - 5m .. endTime)
+    | where AppRoleName == "sender-api" and Url has "/messages/"
+    | project OperationId, Endpoint = tostring(parse_url(Url).Path), SendMode = tostring(Properties["yabw.send_mode"]);
+AppDependencies
+| where TimeGenerated between (startTime .. endTime)
+| where AppRoleName == "sender-api" and Name startswith "ServiceBusSender."
+| join kind=leftouter senderRequests on OperationId
+| summarize
+    Calls = sum(ItemCount),
+    FailedCalls = sumif(ItemCount, Success == false),
+    AverageMs = avg(DurationMs),
+    percentiles(DurationMs, 50, 95, 99),
+    MaxMs = max(DurationMs),
+    ResultCodes = make_set_if(ResultCode, Success == false, 10)
+    by TimeGenerated = bin(TimeGenerated, timeBin), Operation = Name, Target, Endpoint, SendMode
+| project
+    TimeGenerated,
+    Operation,
+    Target,
+    Endpoint,
+    SendMode,
+    Calls,
+    FailedCalls,
+    FailurePercent = round(100.0 * FailedCalls / Calls, 2),
+    AverageMs = round(AverageMs, 1),
+    P50Ms = round(percentile_DurationMs_50, 1),
+    P95Ms = round(percentile_DurationMs_95, 1),
+    P99Ms = round(percentile_DurationMs_99, 1),
+    MaxMs = round(MaxMs, 1),
+    ResultCodes
+| order by TimeGenerated asc, Operation asc, Endpoint asc, SendMode asc

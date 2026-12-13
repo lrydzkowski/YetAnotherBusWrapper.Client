@@ -1,0 +1,46 @@
+// CPU per application: process CPU from the app's own metrics against App Service plan CPU from platform metrics.
+// Look for: PlanCpuPercent well above ProcessCpuPercent, which means CPU goes to something other than the
+// application process (platform agents, Kudu, deployments); ProcessCpuPercent near 100 on one instance while others
+// stay low (uneven load); and CPU that keeps rising at a constant request rate.
+// Plan metrics are averaged across the plan's instances, so compare them with AverageProcessCpuPercent.
+let startTime = ago(2h);
+let endTime = now();
+let timeBin = 1m;
+let binSeconds = timeBin / 1s;
+let processCpu = AppMetrics
+    | where TimeGenerated between (startTime .. endTime)
+    | where Name in ("process.cpu.time", "process.cpu.count")
+    | summarize
+        CpuSeconds = sumif(Sum, Name == "process.cpu.time"),
+        CpuCount = avgif(Sum, Name == "process.cpu.count")
+        by AppRoleName, AppRoleInstance, TimeGenerated = bin(TimeGenerated, timeBin)
+    | where CpuCount > 0
+    | extend ProcessCpuPercent = 100 * CpuSeconds / (binSeconds * CpuCount)
+    | summarize
+        AverageProcessCpuPercent = avg(ProcessCpuPercent),
+        MaxInstanceProcessCpuPercent = max(ProcessCpuPercent),
+        Instances = dcount(AppRoleInstance)
+        by AppRoleName, TimeGenerated;
+let planCpu = AzureMetrics
+    | where TimeGenerated between (startTime .. endTime)
+    | where ResourceProvider == "MICROSOFT.WEB" and ResourceId contains "/providers/microsoft.web/serverfarms/"
+    | where MetricName == "CpuPercentage"
+    | extend AppRoleName = case(
+        Resource contains "-queue-consumer-", "queue-consumer-api",
+        Resource contains "-topic-consumer-", "topic-consumer-api",
+        Resource contains "-sender-", "sender-api",
+        tolower(Resource))
+    | summarize PlanCpuPercent = avg(Average), MaxPlanCpuPercent = max(Maximum)
+        by AppRoleName, Plan = Resource, TimeGenerated = bin(TimeGenerated, timeBin);
+processCpu
+| join kind=fullouter planCpu on AppRoleName, TimeGenerated
+| project
+    TimeGenerated = coalesce(TimeGenerated, TimeGenerated1),
+    AppRoleName = coalesce(AppRoleName, AppRoleName1),
+    Plan,
+    Instances,
+    AverageProcessCpuPercent = round(AverageProcessCpuPercent, 1),
+    MaxInstanceProcessCpuPercent = round(MaxInstanceProcessCpuPercent, 1),
+    PlanCpuPercent = round(PlanCpuPercent, 1),
+    MaxPlanCpuPercent = round(MaxPlanCpuPercent, 1)
+| order by AppRoleName asc, TimeGenerated asc
